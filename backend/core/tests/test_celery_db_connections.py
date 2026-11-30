@@ -8,39 +8,106 @@ from django.test import override_settings
 from inspectre import celery as inspectre_celery
 
 
-def test_fixup_picks_up_celery_db_reuse_max_from_django_settings():
-    app = inspectre_celery.app
-    with override_settings(CELERY_DB_REUSE_MAX=7):
-        # Re-read Django settings into the celery conf, as a worker start would.
-        app.conf.clear()
-        app.config_from_object("django.conf:settings", namespace="CELERY")
-        fixup = DjangoWorkerFixup(app)
-        assert fixup.db_reuse_max == 7
-
-
-def test_fixup_db_reuse_max_defaults_to_disabled():
+def _reload_celery_conf():
     app = inspectre_celery.app
     app.conf.clear()
     app.config_from_object("django.conf:settings", namespace="CELERY")
-    assert not DjangoWorkerFixup(app).db_reuse_max
+    return app
 
 
 @pytest.fixture
-def clean_prerun():
-    yield
-    signals.task_prerun.disconnect(dispatch_uid=inspectre_celery.HEALTH_CHECK_UID)
+def celery_conf():
+    """Hand out the real app; rebuild its conf from Django settings afterwards."""
+    yield _reload_celery_conf()
+    _reload_celery_conf()
 
 
-def test_health_check_handler_connected_on_worker_process_init(clean_prerun):
-    signals.task_prerun.disconnect(dispatch_uid=inspectre_celery.HEALTH_CHECK_UID)
-    signals.worker_process_init.send(sender=None)
-    receivers = [r for r in signals.task_prerun.receivers if inspectre_celery.HEALTH_CHECK_UID in str(r[0])]
-    assert len(receivers) == 1
+def test_fixup_picks_up_celery_db_reuse_max_from_django_settings(celery_conf):
+    with override_settings(CELERY_DB_REUSE_MAX=7):
+        # Re-read Django settings into the celery conf, as a worker start would.
+        _reload_celery_conf()
+        assert DjangoWorkerFixup(celery_conf).db_reuse_max == 7
 
 
-def test_health_check_handler_checks_each_initialized_connection(clean_prerun):
-    conn = mock.Mock()
-    with mock.patch.object(inspectre_celery.connections, "all", return_value=[conn]) as all_:
+def test_fixup_db_reuse_max_defaults_to_disabled(celery_conf):
+    assert not DjangoWorkerFixup(celery_conf).db_reuse_max
+
+
+class StubConnection:
+    """Mimics the Django connection attributes the handler relies on.
+
+    close_if_health_check_failed has Django's real semantics: it is a no-op
+    once health_check_done is True, and the flag is only reset on reconnect.
+    """
+
+    def __init__(self, usable=True, connected=True):
+        self.connection = object() if connected else None
+        self.usable = usable
+        self.health_check_enabled = True
+        self.health_check_done = connected
+        self.closed = 0
+
+    def is_usable(self):
+        return self.usable
+
+    def close(self):
+        self.closed += 1
+        self.connection = None
+
+    def close_if_health_check_failed(self):
+        if self.connection is None or not self.health_check_enabled or self.health_check_done:
+            return
+        self.health_check_done = True
+        if not self.is_usable():
+            self.close()
+
+
+def _send_prerun(conn):
+    with mock.patch.object(inspectre_celery.connections, "all", return_value=[conn]):
+        signals.task_prerun.send(sender=None)
+
+
+def test_handler_is_connected_to_task_prerun_at_import():
+    conn = StubConnection(usable=False)
+    _send_prerun(conn)
+    assert conn.closed == 1
+
+
+def test_dead_connection_detected_on_second_consecutive_prerun():
+    conn = StubConnection(usable=True)
+    _send_prerun(conn)  # first task: healthy, left open
+    assert conn.closed == 0
+    conn.usable = False  # server drops it between tasks
+    _send_prerun(conn)
+    assert conn.closed == 1
+    assert conn.connection is None
+
+
+def test_healthy_connection_is_left_open():
+    conn = StubConnection(usable=True)
+    _send_prerun(conn)
+    _send_prerun(conn)
+    assert conn.closed == 0
+    assert conn.connection is not None
+
+
+def test_unconnected_connection_is_left_alone():
+    conn = StubConnection(usable=False, connected=False)
+    conn.is_usable = mock.Mock(side_effect=AssertionError("must not ping"))
+    _send_prerun(conn)
+    assert conn.closed == 0
+
+
+def test_handler_only_inspects_initialized_connections():
+    with mock.patch.object(inspectre_celery.connections, "all", return_value=[]) as all_:
         inspectre_celery.close_unhealthy_connections()
     all_.assert_called_once_with(initialized_only=True)
-    conn.close_if_health_check_failed.assert_called_once_with()
+
+
+def test_handler_connected_only_once_after_reimport_style_reconnect():
+    signals.task_prerun.connect(
+        inspectre_celery.close_unhealthy_connections, dispatch_uid=inspectre_celery.HEALTH_CHECK_UID, weak=False
+    )
+    conn = StubConnection(usable=False)
+    _send_prerun(conn)
+    assert conn.closed == 1
