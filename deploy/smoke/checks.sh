@@ -168,6 +168,9 @@ check_upload_roundtrip() {
 run_checks() {
     check_boot
     check_upload_roundtrip
+    "${COMPOSE[@]}" exec -T api python manage.py requeue_stuck_tests --dry-run >/dev/null ||
+        fail "requeue_stuck_tests --dry-run failed in the api container"
+    pass "requeue_stuck_tests --dry-run exits 0"
     local offender
     offender=$(_services_ready) || fail "service not healthy after the upload round trip ($offender)"
     pass "all services still running and healthy after the upload round trip"

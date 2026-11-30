@@ -366,7 +366,7 @@ class Test(models.Model):
 
     # Fencing-token pair guarding the async diff pipeline (core/tasks.py).
     # `processing_claim` is bumped only when a NEW process_test invocation is
-    # deliberately enqueued (initial creation, or a manual admin restart) —
+    # deliberately enqueued (initial creation, a manual admin restart, or the `requeue_stuck_tests` sweep) —
     # NOT on an automatic worker-crash redelivery of the same message, which
     # carries the same token. The task rejects a delivery whose token doesn't
     # match the row's current value, so a stale/superseded attempt can't

@@ -29,7 +29,9 @@ class Command(BaseCommand):
 
         if options["dry_run"]:
             ids = ", ".join(str(t.id) for t in tests)
-            self.stdout.write(f"Dry run: {len(tests)} stuck test(s) would be requeued. ids=[{ids}]")
+            self.stdout.write(
+                f"Dry run: {len(tests)} candidate(s) (S3 staged-upload check skipped in dry-run). ids=[{ids}]"
+            )
             return
 
         result = requeue_tests(tests, reset_attempts=False)
