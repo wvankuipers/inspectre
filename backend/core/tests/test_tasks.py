@@ -761,6 +761,86 @@ class TestProcessTestTask:
         # this test's job is the claim/status/file-deletion guard above.
 
 
+class _UnlockCursorProxy:
+    """Wraps a real cursor; fails or fakes the result of pg_advisory_unlock only."""
+
+    def __init__(self, real, *, raise_on_unlock=False, unlock_result=None):
+        self._real = real
+        self._raise = raise_on_unlock
+        self._unlock_result = unlock_result
+        self._is_unlock = False
+
+    def __enter__(self):
+        self._real.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._real.__exit__(*exc)
+
+    def execute(self, sql, params=None):
+        self._is_unlock = "pg_advisory_unlock" in sql
+        if self._is_unlock and self._raise:
+            raise RuntimeError("connection lost")
+        return self._real.execute(sql, params)
+
+    def fetchone(self):
+        if self._is_unlock and self._unlock_result is not None:
+            return self._unlock_result
+        return self._real.fetchone()
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+class TestProcessTestUnlockFailureClosesConnection:
+    def _run(self, test, settings, **proxy_kwargs):
+        settings.CELERY_TASK_ALWAYS_EAGER = True
+        settings.CELERY_TASK_EAGER_PROPAGATES = True
+        real_cursor = connection.cursor
+        with (
+            patch("core.tasks.ScreenshotComparison") as mock_cls,
+            patch("core.tasks._download_staged_file") as mock_download,
+            patch("core.tasks._delete_staged_file"),
+            patch.object(connection, "cursor", side_effect=lambda: _UnlockCursorProxy(real_cursor(), **proxy_kwargs)),
+            patch.object(connection, "close") as mock_close,
+        ):
+            mock_download.side_effect = lambda key, dest: dest.write_bytes(b"fakepng")
+            mock_cls.return_value = MagicMock(run=MagicMock(return_value=False))
+            process_test.delay(test.id, "screenshots/staging/1/upload.png", test.processing_claim)
+        return mock_close
+
+    def test_unlock_exception_closes_connection(self, test_factory, settings):
+        mock_close = self._run(test_factory(), settings, raise_on_unlock=True)
+        mock_close.assert_called_once()
+
+    def test_unlock_found_no_lock_closes_connection(self, test_factory, settings):
+        mock_close = self._run(test_factory(), settings, unlock_result=(False,))
+        mock_close.assert_called_once()
+
+    def test_unlock_success_keeps_connection_open(self, test_factory, settings):
+        mock_close = self._run(test_factory(), settings)
+        mock_close.assert_not_called()
+
+    def test_close_failure_does_not_propagate(self, test_factory, settings):
+        test = test_factory()
+        settings.CELERY_TASK_ALWAYS_EAGER = True
+        settings.CELERY_TASK_EAGER_PROPAGATES = True
+        real_cursor = connection.cursor
+        with (
+            patch("core.tasks.ScreenshotComparison") as mock_cls,
+            patch("core.tasks._download_staged_file") as mock_download,
+            patch("core.tasks._delete_staged_file"),
+            patch.object(
+                connection, "cursor", side_effect=lambda: _UnlockCursorProxy(real_cursor(), raise_on_unlock=True)
+            ),
+            patch.object(connection, "close", side_effect=RuntimeError("already dead")) as mock_close,
+        ):
+            mock_download.side_effect = lambda key, dest: dest.write_bytes(b"fakepng")
+            mock_cls.return_value = MagicMock(run=MagicMock(return_value=False))
+            process_test.delay(test.id, "screenshots/staging/1/upload.png", test.processing_claim)
+        mock_close.assert_called_once()
+
+
 class TestDeleteTestFileKeysTask:
     def test_noop_for_empty_keys(self, settings):
         settings.CELERY_TASK_ALWAYS_EAGER = True
