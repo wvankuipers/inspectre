@@ -222,20 +222,36 @@ def process_test(self, test_id: int, staging_key: str, claimed_processing: int, 
         _delete_staged_file(staging_key)
 
     finally:
+        drop_connection = False
         try:
             with connection.cursor() as cursor:
                 cursor.execute("SELECT pg_advisory_unlock(%s, %s)", [_PROCESS_TEST_LOCK_NAMESPACE, test_id])
                 released = cursor.fetchone()[0]
             if not released:
+                drop_connection = True
                 logger.warning(
                     "process_test: pg_advisory_unlock found no lock held for test %s",
                     test_id,
                     extra={"test_id": test_id},
                 )
         except Exception:
+            drop_connection = True
             logger.warning(
                 "process_test: failed to release advisory lock for test %s", test_id, extra={"test_id": test_id}
             )
+
+        if drop_connection:
+            # The lock is session-level: with connection reuse (CONN_MAX_AGE /
+            # CELERY_DB_REUSE_MAX) a leaked lock would outlive this task and block
+            # other workers. Closing the connection makes Postgres release it.
+            try:
+                connection.close()
+            except Exception:
+                logger.warning(
+                    "process_test: failed to close DB connection after unlock problem for test %s",
+                    test_id,
+                    extra={"test_id": test_id},
+                )
 
 
 @app.task(bind=True, max_retries=0)
