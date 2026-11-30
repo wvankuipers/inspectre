@@ -1,13 +1,28 @@
 """Postgres DB backend that authenticates to RDS via IAM auth tokens.
 
-Generates a fresh 15-minute IAM auth token on every new physical connection
-(CONN_MAX_AGE is 0 by default, so this naturally satisfies token expiry
-without a background refresh mechanism).
+A fresh 15-minute IAM auth token is generated for every new physical
+connection. With CONN_MAX_AGE > 0 an established connection stays valid after
+its token expires, since the token is only checked while connecting.
+
+Connection establishment (never mid-query) is retried on psycopg
+OperationalError: up to CONNECT_ATTEMPTS attempts with exponential backoff and
+jitter, rebuilding the connection params (and thus the token) per attempt.
+The last error is re-raised; other error types are never retried.
 """
 
+import logging
+import random
+import time
+
 import boto3
+import psycopg
 from django.conf import settings
 from django.db.backends.postgresql.base import DatabaseWrapper as PostgresDatabaseWrapper
+
+logger = logging.getLogger(__name__)
+
+CONNECT_ATTEMPTS = 3
+CONNECT_BACKOFF_SECONDS = 0.2
 
 
 class DatabaseWrapper(PostgresDatabaseWrapper):
@@ -26,3 +41,21 @@ class DatabaseWrapper(PostgresDatabaseWrapper):
         )
         params["sslmode"] = "require"
         return params
+
+    def get_new_connection(self, conn_params):
+        for attempt in range(CONNECT_ATTEMPTS):
+            try:
+                return super().get_new_connection(conn_params)
+            except psycopg.OperationalError as exc:
+                if attempt == CONNECT_ATTEMPTS - 1:
+                    raise
+                delay = CONNECT_BACKOFF_SECONDS * 2**attempt + random.uniform(0, 0.1)
+                logger.warning(
+                    "DB connect attempt %d/%d failed (%s); retrying in %.2fs",
+                    attempt + 1,
+                    CONNECT_ATTEMPTS,
+                    type(exc).__name__,
+                    delay,
+                )
+                time.sleep(delay)
+                conn_params = self.get_connection_params()
