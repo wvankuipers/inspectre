@@ -4,13 +4,12 @@ from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
 from django.db import models as db_models
-from django.db.models import F
 from django.template.response import TemplateResponse
 from django.utils import timezone
 
 from core.models import Baseline, ProcessingQueueTest, Project, Run, Suite, Test
+from core.services.queue_recovery import requeue_tests
 from core.services.s3 import get_s3_client, staging_key_for_test
-from core.tasks import process_test
 
 
 class RenameWarningMixin:
@@ -171,27 +170,8 @@ class ProcessingQueueAdmin(admin.ModelAdmin):
         still sitting in S3, unless its status changed between page load and
         running this action.
         """
-        restarted = 0
-        missing = 0
-        s3_client = get_s3_client()
-        for test in queryset:
-            staging_key = staging_key_for_test(test.id)
-            try:
-                s3_client.head_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=staging_key)
-            except ClientError as exc:
-                if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 404:
-                    missing += 1
-                    continue
-                raise
-
-            Test.objects.filter(pk=test.id).update(
-                status=Test.STATUS_PENDING,
-                process_attempts=0,
-                processing_claim=F("processing_claim") + 1,
-            )
-            test.refresh_from_db(fields=["processing_claim"])
-            process_test.delay(test.id, staging_key, test.processing_claim)
-            restarted += 1
+        result = requeue_tests(queryset, reset_attempts=True)
+        restarted, missing, errors = result.restarted, result.missing, result.errors
 
         if restarted:
             self.message_user(request, f"Restarted {restarted} test(s).")
@@ -201,7 +181,14 @@ class ProcessingQueueAdmin(admin.ModelAdmin):
                 f"{missing} test(s) had no staged upload left in S3 and could not be restarted; re-run them from CI.",
                 level=messages.WARNING,
             )
-        if not restarted and not missing:
+        if errors:
+            self.message_user(
+                request,
+                f"{errors} test(s) could not be checked in S3 (see server logs) and were not restarted; "
+                "try again shortly.",
+                level=messages.WARNING,
+            )
+        if not restarted and not missing and not errors:
             self.message_user(request, "No queued tests to restart.", level=messages.WARNING)
 
     @admin.action(description="Discard from queue")

@@ -461,8 +461,8 @@ class TestRestartProcessingAction:
         staging_key = staging_key_for_test(test.id)
 
         with (
-            patch("core.admin.get_s3_client") as mock_get_client,
-            patch("core.admin.process_test.delay") as mock_delay,
+            patch("core.services.queue_recovery.get_s3_client") as mock_get_client,
+            patch("core.services.queue_recovery.process_test.delay") as mock_delay,
         ):
             mock_client = MagicMock()
             mock_get_client.return_value = mock_client
@@ -486,8 +486,8 @@ class TestRestartProcessingAction:
         staging_key = staging_key_for_test(test.id)
 
         with (
-            patch("core.admin.get_s3_client") as mock_get_client,
-            patch("core.admin.process_test.delay") as mock_delay,
+            patch("core.services.queue_recovery.get_s3_client") as mock_get_client,
+            patch("core.services.queue_recovery.process_test.delay") as mock_delay,
         ):
             mock_get_client.return_value = MagicMock()
             self._run_action(admin_client, test)
@@ -500,8 +500,8 @@ class TestRestartProcessingAction:
         test = test_factory(status=Test.STATUS_PROCESSING)
 
         with (
-            patch("core.admin.get_s3_client") as mock_get_client,
-            patch("core.admin.process_test.delay") as mock_delay,
+            patch("core.services.queue_recovery.get_s3_client") as mock_get_client,
+            patch("core.services.queue_recovery.process_test.delay") as mock_delay,
         ):
             mock_client = MagicMock()
             mock_client.head_object.side_effect = ClientError(
@@ -521,16 +521,29 @@ class TestRestartProcessingAction:
         assert test.status == Test.STATUS_PROCESSING
         assert b"had no staged upload left in S3" in response.content
 
-    def test_non_404_client_error_is_not_swallowed(self, admin_client, test_factory):
-        """A 403/500/etc from S3 must surface loudly, not be reported as a
-        harmless "missing staged upload" — that guidance would be actively
-        wrong during a transient S3/network/permissions incident.
+    def test_restart_resets_process_attempts(self, admin_client, test_factory):
+        test = test_factory(status=Test.STATUS_PROCESSING, process_attempts=4)
+
+        with (
+            patch("core.services.queue_recovery.get_s3_client") as mock_get_client,
+            patch("core.services.queue_recovery.process_test.delay"),
+        ):
+            mock_get_client.return_value = MagicMock()
+            self._run_action(admin_client, test)
+
+        test.refresh_from_db()
+        assert test.process_attempts == 0
+
+    def test_non_404_client_error_is_reported_as_error_not_missing(self, admin_client, test_factory):
+        """A 403/500/etc from S3 must not be reported as a harmless "missing
+        staged upload" (wrong guidance during a transient S3 incident), and
+        must not abort the batch: it surfaces as its own WARNING message.
         """
         test = test_factory(status=Test.STATUS_PROCESSING)
 
         with (
-            patch("core.admin.get_s3_client") as mock_get_client,
-            patch("core.admin.process_test.delay") as mock_delay,
+            patch("core.services.queue_recovery.get_s3_client") as mock_get_client,
+            patch("core.services.queue_recovery.process_test.delay") as mock_delay,
         ):
             mock_client = MagicMock()
             mock_client.head_object.side_effect = ClientError(
@@ -542,12 +555,15 @@ class TestRestartProcessingAction:
             )
             mock_get_client.return_value = mock_client
 
-            with pytest.raises(ClientError):
-                self._run_action(admin_client, test)
+            response = self._run_action(admin_client, test)
 
+        assert response.status_code == 200
         mock_delay.assert_not_called()
         test.refresh_from_db()
         assert test.status == Test.STATUS_PROCESSING
+        assert b"could not be checked in S3" in response.content
+        assert b"had no staged upload left in S3" not in response.content
+        assert b"No queued tests to restart." not in response.content
 
     def test_action_runs_despite_has_change_permission_false(self, admin_client, test_factory):
         """Regression guard for the read-only overrides on this ModelAdmin:
@@ -557,8 +573,8 @@ class TestRestartProcessingAction:
         test = test_factory(status=Test.STATUS_PENDING)
 
         with (
-            patch("core.admin.get_s3_client") as mock_get_client,
-            patch("core.admin.process_test.delay") as mock_delay,
+            patch("core.services.queue_recovery.get_s3_client") as mock_get_client,
+            patch("core.services.queue_recovery.process_test.delay") as mock_delay,
         ):
             mock_get_client.return_value = MagicMock()
             self._run_action(admin_client, test)
@@ -575,8 +591,8 @@ class TestRestartProcessingAction:
         test = test_factory(status=Test.STATUS_DONE)
 
         with (
-            patch("core.admin.get_s3_client") as mock_get_client,
-            patch("core.admin.process_test.delay") as mock_delay,
+            patch("core.services.queue_recovery.get_s3_client") as mock_get_client,
+            patch("core.services.queue_recovery.process_test.delay") as mock_delay,
         ):
             mock_get_client.return_value = MagicMock()
             response = self._run_action(admin_client, test)
