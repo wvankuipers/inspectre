@@ -25,6 +25,9 @@ repo) before enabling the flag in an environment.
    `arn:aws:rds-db:<region>:<account-id>:dbuser:<resource-id>/iam_app_user`.
 3. Set `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_NAME`, `DATABASE_USER` (no
    password — the app generates a fresh 15-minute auth token per connection).
+   With `DB_CONN_MAX_AGE` > 0 (e.g. `300`) connections are reused; an
+   established connection stays valid past the 15-minute token lifetime, since
+   the token is only checked when connecting.
 
 ## ElastiCache (Valkey)
 
