@@ -209,6 +209,22 @@ docker compose -f deploy/docker-compose.yml exec db pg_dump -U inspectre inspect
 docker compose -f deploy/docker-compose.yml exec api python manage.py migrate
 ```
 
+### Recovering stuck tests (`requeue_stuck_tests`)
+
+Tests can strand in `pending`/`processing` (worker crash, DB connection burst).
+There is no in-repo scheduler (no Celery beat); an external scheduler, such as
+a Kubernetes CronJob, should run the management command periodically:
+
+```bash
+python manage.py requeue_stuck_tests --older-than 30 --limit 100          # real run
+python manage.py requeue_stuck_tests --dry-run                            # report ids only; changes nothing
+```
+
+- `--older-than` (minutes since `updated_at`, default 30) and `--limit` (default 100, applied oldest-`created_at` first) must be positive.
+- Suggested cadence: every 5 minutes with `--older-than 30`. The scheduler wiring lives in prod infra, not in this repo.
+- Rows whose staged upload is gone from S3 are skipped (counted as `missing`). An S3 error on one row is logged and counted as `errors`; the rest of the batch still runs, the summary line (`restarted=… missing=… errors=…`) is printed, and the command then exits non-zero if `errors > 0`.
+- Unlike the admin "Restart processing" action, the sweep does **not** reset `process_attempts`: a row that keeps failing keeps accumulating attempts, so a poison test eventually fails instead of looping forever. Each requeue does bump `processing_claim`, so a delivery from an earlier sweep is rejected by the existing fencing, and refreshes `updated_at` so the row is not re-selected on the next run.
+
 ### Deploying with a separate public/private split (e.g. Kubernetes)
 
 Some hosting platforms only expose one container/service publicly. If `api`
