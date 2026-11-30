@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import environ
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 env = environ.Env(DEBUG=(bool, False))
@@ -82,6 +83,15 @@ if AWS_IAM_AUTH_ENABLED:
     }
 else:
     DATABASES = {"default": env.db("DATABASE_URL", default="postgres://inspectre:inspectre@db:5432/inspectre")}
+
+# Seconds a DB connection is reused before being closed (0 = new connection per
+# request/task). CONN_HEALTH_CHECKS pings a reused connection before use so a
+# server-side-closed connection is replaced instead of raising.
+DB_CONN_MAX_AGE = env.int("DB_CONN_MAX_AGE", default=0)
+if DB_CONN_MAX_AGE < 0:
+    raise ImproperlyConfigured("DB_CONN_MAX_AGE must be >= 0")
+DATABASES["default"]["CONN_MAX_AGE"] = DB_CONN_MAX_AGE
+DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 
 STORAGES = {
     "default": {"BACKEND": "storages.backends.s3.S3Storage"},
