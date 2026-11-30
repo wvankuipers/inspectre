@@ -76,6 +76,20 @@ def test_negative_conn_max_age_rejected(monkeypatch):
         _load_settings(monkeypatch, DB_CONN_MAX_AGE="-1")
 
 
+def test_celery_db_reuse_max_defaults_to_zero(monkeypatch):
+    monkeypatch.delenv("CELERY_DB_REUSE_MAX", raising=False)
+    assert _load_settings(monkeypatch)["CELERY_DB_REUSE_MAX"] == 0
+
+
+def test_celery_db_reuse_max_read_from_env(monkeypatch):
+    assert _load_settings(monkeypatch, CELERY_DB_REUSE_MAX="50")["CELERY_DB_REUSE_MAX"] == 50
+
+
+def test_negative_celery_db_reuse_max_rejected(monkeypatch):
+    with pytest.raises(ImproperlyConfigured):
+        _load_settings(monkeypatch, CELERY_DB_REUSE_MAX="-1")
+
+
 def test_non_integer_conn_max_age_rejected(monkeypatch):
     with pytest.raises(ValueError):
         _load_settings(monkeypatch, DB_CONN_MAX_AGE="abc")
