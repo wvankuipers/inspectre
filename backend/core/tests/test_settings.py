@@ -90,6 +90,11 @@ def test_negative_celery_db_reuse_max_rejected(monkeypatch):
         _load_settings(monkeypatch, CELERY_DB_REUSE_MAX="-1")
 
 
+def test_non_integer_celery_db_reuse_max_rejected(monkeypatch):
+    with pytest.raises(ValueError):
+        _load_settings(monkeypatch, CELERY_DB_REUSE_MAX="abc")
+
+
 def test_non_integer_conn_max_age_rejected(monkeypatch):
     with pytest.raises(ValueError):
         _load_settings(monkeypatch, DB_CONN_MAX_AGE="abc")

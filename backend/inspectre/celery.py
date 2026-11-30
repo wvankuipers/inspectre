@@ -17,16 +17,15 @@ def close_unhealthy_connections(**kwargs):
 
     Celery's Django fixup never health-checks: it either closes connections
     outright or (with CELERY_DB_REUSE_MAX) keeps them. Kept connections must be
-    pinged, as Django's request cycle does for CONN_HEALTH_CHECKS.
+    pinged on every task. Django's close_if_health_check_failed() is not usable
+    here: it is a no-op once health_check_done is set, and only
+    close_if_unusable_or_obsolete (never called by Celery) resets that flag.
     """
     for conn in connections.all(initialized_only=True):
-        conn.close_if_health_check_failed()
+        if conn.connection is not None and conn.health_check_enabled and not conn.is_usable():
+            conn.close()
 
 
-@signals.worker_process_init.connect(weak=False)
-def _connect_health_check(**kwargs):
-    # Connected here, not at import: receivers run in registration order and the
-    # fixup registers its own task_prerun handler (which may close connections)
-    # at worker_init, before the pool processes fork. Registering in the child
-    # makes ours run after it.
-    signals.task_prerun.connect(close_unhealthy_connections, dispatch_uid=HEALTH_CHECK_UID, weak=False)
+# Connected at import so it also applies to solo/threads/gevent pools, not only
+# prefork children. dispatch_uid keeps repeated imports idempotent.
+signals.task_prerun.connect(close_unhealthy_connections, dispatch_uid=HEALTH_CHECK_UID, weak=False)
