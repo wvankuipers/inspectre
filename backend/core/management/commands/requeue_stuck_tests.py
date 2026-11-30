@@ -6,7 +6,10 @@ from core.services.queue_recovery import find_stuck_tests, requeue_tests
 class Command(BaseCommand):
     help = (
         "Re-enqueue tests stuck in pending/processing (not updated for --older-than minutes) "
-        "whose staged upload is still in S3. Intended to be run periodically by an external scheduler."
+        "whose staged upload is still in S3. Intended to be run periodically by an external scheduler. "
+        "--older-than must exceed the worst-case queue wait plus pipeline duration: updated_at is set at "
+        "enqueue/requeue and when a worker picks the row up, so a longer broker backlog would make the sweep "
+        "re-queue live deliveries."
     )
 
     def add_arguments(self, parser):

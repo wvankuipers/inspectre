@@ -100,6 +100,20 @@ class TestRequeueTests:
         assert first.status == Test.STATUS_PROCESSING
         assert any(str(first.id) in r.getMessage() for r in caplog.records)
 
+    def test_row_finished_after_selection_is_not_requeued(self, test_factory, s3, delay):
+        """Race: the sweep loaded the row as processing, then the task finished
+        (DONE) before the UPDATE. The status guard must leave it untouched."""
+        test = test_factory(status=Test.STATUS_PROCESSING, processing_claim=2)
+        Test.objects.filter(pk=test.pk).update(status=Test.STATUS_DONE)
+
+        result = requeue_tests([test], reset_attempts=False)
+
+        assert result == RequeueResult(restarted=0, missing=0, errors=0)
+        delay.assert_not_called()
+        test.refresh_from_db()
+        assert test.status == Test.STATUS_DONE
+        assert test.processing_claim == 2
+
     def test_double_run_bumps_claim_twice(self, test_factory, s3, delay):
         test = test_factory(status=Test.STATUS_PROCESSING, processing_claim=0)
         key = staging_key_for_test(test.id)

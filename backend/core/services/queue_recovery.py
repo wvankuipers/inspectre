@@ -71,7 +71,14 @@ def requeue_tests(tests: Iterable[Test], *, reset_attempts: bool) -> RequeueResu
         }
         if reset_attempts:
             updates["process_attempts"] = 0
-        Test.objects.filter(pk=test.id).update(**updates)
+        # Status guard: the row may have finished (DONE/FAILED) since it was selected;
+        # resurrecting it would enqueue a delivery whose staged file is about to vanish.
+        updated = Test.objects.filter(pk=test.id, status__in=[Test.STATUS_PENDING, Test.STATUS_PROCESSING]).update(
+            **updates
+        )
+        if not updated:
+            logger.debug("Test %s left pending/processing before requeue; skipping", test.id)
+            continue
         test.refresh_from_db(fields=["processing_claim"])
         process_test.delay(test.id, staging_key, test.processing_claim)
         result.restarted += 1

@@ -179,7 +179,9 @@ def process_test(self, test_id: int, staging_key: str, claimed_processing: int, 
         # already committed, so the retry sees the incremented value. Moving this
         # save to after the pipeline would silently defeat the whole mechanism.
         test.status = Test.STATUS_PROCESSING
-        test.save(update_fields=["process_attempts", "status"])
+        # updated_at is refreshed explicitly (update_fields skips auto_now): it means
+        # "when a worker last picked this row up", which requeue_stuck_tests relies on.
+        test.save(update_fields=["process_attempts", "status", "updated_at"])
 
         try:
             with tempfile.TemporaryDirectory(prefix="inspectre-") as temp_dir:

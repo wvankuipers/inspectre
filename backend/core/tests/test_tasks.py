@@ -187,6 +187,35 @@ class TestProcessTestTask:
 
         assert Test.STATUS_PROCESSING in statuses_seen
 
+    def test_updated_at_refreshed_when_worker_picks_row_up(self, test_factory, settings):
+        """`updated_at` must mean "when a worker last picked this row up", so the
+        requeue_stuck_tests sweep's --older-than isn't fooled by a long queue wait."""
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        settings.CELERY_TASK_ALWAYS_EAGER = True
+        test = test_factory()
+        old = timezone.now() - timedelta(hours=2)
+        Test.objects.filter(pk=test.pk).update(updated_at=old)
+        seen = []
+
+        def fake_run():
+            seen.append(Test.objects.get(pk=test.pk).updated_at)
+            return False
+
+        with (
+            patch("core.tasks.ScreenshotComparison") as mock_cls,
+            patch("core.tasks._download_staged_file") as mock_download,
+            patch("core.tasks._delete_staged_file"),
+        ):
+            mock_download.side_effect = lambda key, dest: dest.write_bytes(b"fakepng")
+            mock_cls.return_value.run.side_effect = fake_run
+
+            process_test.delay(test.id, "screenshots/staging/1/upload.png", test.processing_claim)
+
+        assert seen and seen[0] > old + timedelta(hours=1)
+
     def test_releases_lock_after_successful_run(self, test_factory, settings):
         settings.CELERY_TASK_ALWAYS_EAGER = True
         test = test_factory()
