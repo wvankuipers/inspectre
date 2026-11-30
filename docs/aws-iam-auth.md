@@ -27,7 +27,9 @@ repo) before enabling the flag in an environment.
    password — the app generates a fresh 15-minute auth token per connection).
    With `DB_CONN_MAX_AGE` > 0 (e.g. `300`) connections are reused; an
    established connection stays valid past the 15-minute token lifetime, since
-   the token is only checked when connecting.
+   the token is only checked when connecting. Connection establishment is
+   retried (3 attempts, 0.2s then 0.4s backoff plus jitter, new token per attempt)
+   on `psycopg.OperationalError`; queries are never retried.
 
 ## ElastiCache (Valkey)
 
