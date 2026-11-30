@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from django.conf import settings
 from django.db.models import F, QuerySet
 from django.utils import timezone
@@ -33,7 +33,7 @@ def find_stuck_tests(older_than_minutes: int) -> QuerySet[Test]:
     return Test.objects.filter(
         status__in=[Test.STATUS_PENDING, Test.STATUS_PROCESSING],
         updated_at__lt=cutoff,
-    ).order_by("created_at")
+    ).order_by("created_at", "id")
 
 
 def requeue_tests(tests: Iterable[Test], *, reset_attempts: bool) -> RequeueResult:
@@ -52,16 +52,21 @@ def requeue_tests(tests: Iterable[Test], *, reset_attempts: bool) -> RequeueResu
         staging_key = staging_key_for_test(test.id)
         try:
             s3_client.head_object(Bucket=settings.AWS_STORAGE_BUCKET_NAME, Key=staging_key)
-        except ClientError as exc:
-            if exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 404:
+        except (ClientError, BotoCoreError) as exc:
+            if isinstance(exc, ClientError) and exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 404:
                 result.missing += 1
+                logger.warning(
+                    "Staged upload missing for test %s; re-run it from CI or discard it in the admin",
+                    test.id,
+                )
+                # Touch the row so it leaves selection for one --older-than interval; otherwise
+                # orphans (oldest created_at first) would starve real stuck tests of --limit slots.
+                Test.objects.filter(pk=test.id, status__in=[Test.STATUS_PENDING, Test.STATUS_PROCESSING]).update(
+                    updated_at=timezone.now()
+                )
             else:
                 result.errors += 1
-                logger.warning(
-                    "Could not check staged upload for test %s: %s",
-                    test.id,
-                    exc.response.get("Error", {}).get("Code", "unknown"),
-                )
+                logger.warning("Could not check staged upload for test %s: %s", test.id, type(exc).__name__)
             continue
 
         updates = {
@@ -79,6 +84,8 @@ def requeue_tests(tests: Iterable[Test], *, reset_attempts: bool) -> RequeueResu
         if not updated:
             logger.debug("Test %s left pending/processing before requeue; skipping", test.id)
             continue
+        # May observe another writer's later bump; benign: process_test's advisory lock and
+        # terminal-status skip absorb duplicate deliveries.
         test.refresh_from_db(fields=["processing_claim"])
         process_test.delay(test.id, staging_key, test.processing_claim)
         result.restarted += 1

@@ -29,7 +29,9 @@ repo) before enabling the flag in an environment.
    established connection stays valid past the 15-minute token lifetime, since
    the token is only checked when connecting. Connection establishment is
    retried (3 attempts, 0.2s then 0.4s backoff plus jitter, new token per attempt)
-   on `psycopg.OperationalError`; queries are never retried.
+   on `psycopg.OperationalError`; queries are never retried. This retry applies
+   ONLY when `AWS_IAM_AUTH_ENABLED=1`; the non-IAM branch uses the stock
+   `postgresql` engine, which has no connect-time retry.
 
 ## ElastiCache (Valkey)
 

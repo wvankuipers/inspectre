@@ -239,7 +239,10 @@ def process_test(self, test_id: int, staging_key: str, claimed_processing: int, 
         except Exception:
             drop_connection = True
             logger.warning(
-                "process_test: failed to release advisory lock for test %s", test_id, extra={"test_id": test_id}
+                "process_test: failed to release advisory lock for test %s",
+                test_id,
+                extra={"test_id": test_id},
+                exc_info=True,
             )
 
         if drop_connection:
@@ -253,6 +256,7 @@ def process_test(self, test_id: int, staging_key: str, claimed_processing: int, 
                     "process_test: failed to close DB connection after unlock problem for test %s",
                     test_id,
                     extra={"test_id": test_id},
+                    exc_info=True,
                 )
 
 

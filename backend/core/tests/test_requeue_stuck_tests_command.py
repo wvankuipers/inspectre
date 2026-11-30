@@ -8,6 +8,7 @@ from django.core.management import CommandError, call_command
 from django.utils import timezone
 
 from core.models import Test
+from core.services.s3 import staging_key_for_test
 
 
 @pytest.fixture
@@ -44,13 +45,36 @@ class TestRequeueStuckTestsCommand:
 
         output = _run("--dry-run")
 
-        assert "2" in output
+        assert "Dry run: 2 candidate(s)" in output
         assert str(a.id) in output and str(b.id) in output
         delay.assert_not_called()
         s3.head_object.assert_not_called()
         a.refresh_from_db()
         assert a.status == Test.STATUS_PROCESSING
         assert a.processing_claim == 5
+
+    def test_orphans_do_not_starve_recoverable_rows(self, test_factory, s3, delay):
+        """404 rows are touched, so they leave selection and the next sweep reaches real stuck tests."""
+        orphans = [_stuck(test_factory) for _ in range(2)]
+        recoverable = _stuck(test_factory)
+        orphan_keys = {staging_key_for_test(t.id) for t in orphans}
+
+        def head(Bucket, Key):
+            if Key in orphan_keys:
+                raise ClientError(
+                    {"Error": {"Code": "404", "Message": "x"}, "ResponseMetadata": {"HTTPStatusCode": 404}},
+                    "HeadObject",
+                )
+
+        s3.head_object.side_effect = head
+
+        first = _run("--limit", "2")
+        second = _run("--limit", "2")
+
+        assert "missing=2" in first and "restarted=0" in first
+        assert "restarted=1" in second
+        delay.assert_called_once()
+        assert delay.call_args.args[0] == recoverable.id
 
     def test_limit_caps_rows_oldest_created_first(self, test_factory, s3, delay):
         tests = [_stuck(test_factory) for _ in range(3)]

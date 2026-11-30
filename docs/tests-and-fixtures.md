@@ -281,6 +281,12 @@ Shorter, more mechanical packs — each pins one narrow piece of infrastructure 
 - **`test_iam_postgres_backend.py`** — the custom `DatabaseWrapper.get_connection_params()`: when `AWS_IAM_AUTH_ENABLED=True`, generates an RDS auth token via `boto3.client("rds").generate_db_auth_token(...)`, injects it as the password, and forces `sslmode=require`; when disabled, uses the configured static password unchanged and never touches boto3. Also covers `get_new_connection` retry: retries `OperationalError` up to 3 attempts then re-raises the original, never retries other errors, generates a fresh IAM token per attempt, and doesn't sleep on first-try success.
 - **`test_seed_demo.py`** (`@pytest.mark.slow`, `@pytest.mark.django_db(transaction=True)`) — integration tests for the `seed_demo` management command used to populate a demo environment: creates the expected four projects with the expected suite/run counts and backdated timestamps; is idempotent (re-running wipes and recreates without changing final counts — this now exercises the real async S3-cleanup signal path via `CELERY_TASK_ALWAYS_EAGER`); and produces the expected mix of real screenshots — a passing test with an attached baseline/thumbnail, a failing test with a non-empty diff image, and an unapproved first-upload test (`new_unbaselined_page`) that has a screenshot but explicitly no baseline screenshot and `passed=False`, pinning the manual-approval design at the seed-data level too.
 
+## Queue recovery (`test_queue_recovery.py`, `test_requeue_stuck_tests_command.py`)
+Both mock S3 via `core.services.queue_recovery.get_s3_client` and `process_test.delay` (patched at the service, the single place the admin action and sweep command enqueue from).
+
+- **Service**: claim bump + enqueue with the new claim, `updated_at` refresh (so a requeued row is not re-selected), `reset_attempts` true/false, missing staged file (404) counted, warned about and touched (so orphans cannot starve the sweep), a status guard so a row that finished after selection is left alone, a non-404 `ClientError` or `BotoCoreError` counted in `errors` and logged without aborting the batch, a double run bumping the claim twice (fencing), and `find_stuck_tests` status/age filtering and `created_at, id` ordering.
+- **Command**: an orphans-plus-recoverable-row scenario over two sweeps, `--dry-run` reports candidate count and ids and writes/enqueues nothing, `--limit` applied oldest-first, `--older-than` and its 30-minute default, `process_attempts` preserved, summary line, `CommandError` after the summary when `errors > 0`, and non-positive arguments rejected.
+
 ## `deploy/smoke/` — production smoke test
 
 Not part of the pytest suite: a shell-driven end-to-end check of the built images, run with `make smoke` (see [deployment-and-config.md](deployment-and-config.md#production-smoke-test)).
@@ -297,10 +303,3 @@ Run it with `make smoke` (needs docker compose, `jq`, `openssl`, `curl`). CI run
 - End-to-end (Playwright/Cypress) coverage against the built Angular SPA — none exists yet; everything above is backend-only.
 - Frontend unit tests live under `frontend/` (Vitest + jsdom) and are out of scope for this document.
 - A dedicated moto-based (or SeaweedFS-via-testcontainers) integration pack for the raw S3 client paths that the hermetic `FileSystemStorage` swap currently bypasses in most tests — today only the IAM-auth and presigned-URL tests exercise real signing logic; nothing in the pytest suite exercises a real S3-compatible `PUT`/`GET` round trip end-to-end (the production smoke test does, via SeaweedFS).
-
-### Queue recovery (`test_queue_recovery.py`, `test_requeue_stuck_tests_command.py`)
-
-Both mock S3 via `core.services.queue_recovery.get_s3_client` and `process_test.delay` (patched at the service, the single place the admin action and sweep command enqueue from).
-
-- **Service**: claim bump + enqueue with the new claim, `updated_at` refresh (so a requeued row is not re-selected), `reset_attempts` true/false, missing staged file (404) counted and skipped, a non-404 `ClientError` counted in `errors` and logged without aborting the batch, a double run bumping the claim twice (fencing), and `find_stuck_tests` status/age filtering and `created_at` ordering.
-- **Command**: `--dry-run` reports count and ids and writes/enqueues nothing, `--limit` applied oldest-first, `--older-than` and its 30-minute default, `process_attempts` preserved, summary line, `CommandError` after the summary when `errors > 0`, and non-positive arguments rejected.

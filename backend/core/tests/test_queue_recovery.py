@@ -2,7 +2,7 @@ from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
 from django.conf import settings as django_settings
 from django.utils import timezone
 
@@ -85,6 +85,31 @@ class TestRequeueTests:
         test.refresh_from_db()
         assert test.status == Test.STATUS_PROCESSING
         assert test.processing_claim == 2
+
+    def test_missing_staged_file_is_touched_and_warned(self, test_factory, s3, delay, caplog):
+        test = test_factory(status=Test.STATUS_PROCESSING, processing_claim=2, process_attempts=1)
+        _age(test, 120)
+        s3.head_object.side_effect = _client_error(404)
+
+        with caplog.at_level("WARNING", logger="core.services.queue_recovery"):
+            requeue_tests([test], reset_attempts=False)
+
+        test.refresh_from_db()
+        assert test.status == Test.STATUS_PROCESSING
+        assert test.processing_claim == 2
+        assert test.process_attempts == 1
+        assert test.updated_at > timezone.now() - timedelta(minutes=1)
+        assert any(str(test.id) in r.getMessage() and r.levelname == "WARNING" for r in caplog.records)
+
+    def test_botocore_error_does_not_abort_batch(self, test_factory, s3, delay):
+        first = test_factory(status=Test.STATUS_PROCESSING)
+        second = test_factory(status=Test.STATUS_PROCESSING)
+        s3.head_object.side_effect = [EndpointConnectionError(endpoint_url="http://s3"), None]
+
+        result = requeue_tests([first, second], reset_attempts=False)
+
+        assert result == RequeueResult(restarted=1, missing=0, errors=1)
+        delay.assert_called_once_with(second.id, staging_key_for_test(second.id), 1)
 
     def test_non_404_s3_error_does_not_abort_batch(self, test_factory, s3, delay, caplog):
         first = test_factory(status=Test.STATUS_PROCESSING)
