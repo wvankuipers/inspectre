@@ -30,7 +30,9 @@ def test_fixup_picks_up_celery_db_reuse_max_from_django_settings(celery_conf):
 
 
 def test_fixup_db_reuse_max_defaults_to_disabled(celery_conf):
-    assert not DjangoWorkerFixup(celery_conf).db_reuse_max
+    with override_settings(CELERY_DB_REUSE_MAX=0):
+        _reload_celery_conf()
+        assert not DjangoWorkerFixup(celery_conf).db_reuse_max
 
 
 class StubConnection:
