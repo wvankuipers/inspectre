@@ -28,12 +28,17 @@ class RequeueResult:
 
 
 def find_stuck_tests(older_than_minutes: int) -> QuerySet[Test]:
-    """Pending/processing tests not touched for `older_than_minutes`, oldest first."""
+    """Pending/processing tests not touched for `older_than_minutes`, least recently touched first.
+
+    Ordered by `updated_at` (not `created_at`): orphan rows whose staged upload is missing are
+    touched on each sweep, so they sort behind rows that were never retried instead of
+    re-entering at the front of the queue and starving real stuck tests of `--limit` slots.
+    """
     cutoff = timezone.now() - timedelta(minutes=older_than_minutes)
     return Test.objects.filter(
         status__in=[Test.STATUS_PENDING, Test.STATUS_PROCESSING],
         updated_at__lt=cutoff,
-    ).order_by("created_at", "id")
+    ).order_by("updated_at", "id")
 
 
 def requeue_tests(tests: Iterable[Test], *, reset_attempts: bool) -> RequeueResult:
@@ -59,8 +64,9 @@ def requeue_tests(tests: Iterable[Test], *, reset_attempts: bool) -> RequeueResu
                     "Staged upload missing for test %s; re-run it from CI or discard it in the admin",
                     test.id,
                 )
-                # Touch the row so it leaves selection for one --older-than interval; otherwise
-                # orphans (oldest created_at first) would starve real stuck tests of --limit slots.
+                # Touch the row so it leaves selection for one --older-than interval and
+                # sorts behind never-retried rows (updated_at order);
+                # otherwise orphans would starve real stuck tests of --limit slots.
                 Test.objects.filter(pk=test.id, status__in=[Test.STATUS_PENDING, Test.STATUS_PROCESSING]).update(
                     updated_at=timezone.now()
                 )

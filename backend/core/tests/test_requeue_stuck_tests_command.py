@@ -76,7 +76,7 @@ class TestRequeueStuckTestsCommand:
         delay.assert_called_once()
         assert delay.call_args.args[0] == recoverable.id
 
-    def test_limit_caps_rows_oldest_created_first(self, test_factory, s3, delay):
+    def test_limit_caps_rows_least_recently_touched_first(self, test_factory, s3, delay):
         tests = [_stuck(test_factory) for _ in range(3)]
 
         _run("--limit", "2")

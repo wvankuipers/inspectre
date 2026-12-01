@@ -168,12 +168,31 @@ class TestFindStuckTests:
 
         assert found == [old_pending, old_processing]
 
-    def test_orders_by_created_at(self, test_factory):
+    def test_orders_by_least_recently_touched_not_created_at(self, test_factory):
+        """Touched orphans (early created_at, recent updated_at) must not jump ahead of untouched rows."""
+        now = timezone.now()
+        orphan_a = test_factory(status=Test.STATUS_PENDING)
+        orphan_b = test_factory(status=Test.STATUS_PENDING)
+        real = test_factory(status=Test.STATUS_PENDING)
+        Test.objects.filter(pk=orphan_a.pk).update(
+            created_at=now - timedelta(days=3), updated_at=now - timedelta(minutes=31)
+        )
+        Test.objects.filter(pk=orphan_b.pk).update(
+            created_at=now - timedelta(days=3), updated_at=now - timedelta(minutes=32)
+        )
+        Test.objects.filter(pk=real.pk).update(created_at=now - timedelta(hours=1), updated_at=now - timedelta(hours=1))
+
+        found = list(find_stuck_tests(30))
+
+        assert found == [real, orphan_b, orphan_a]
+        assert list(find_stuck_tests(30)[:1]) == [real]
+
+    def test_ties_on_updated_at_break_by_id(self, test_factory):
         a = test_factory(status=Test.STATUS_PENDING)
         b = test_factory(status=Test.STATUS_PENDING)
+        stamp = timezone.now() - timedelta(minutes=60)
+        Test.objects.filter(pk__in=[a.pk, b.pk]).update(updated_at=stamp)
         Test.objects.filter(pk=a.pk).update(created_at=timezone.now())
         Test.objects.filter(pk=b.pk).update(created_at=timezone.now() - timedelta(hours=1))
-        _age(a, 60)
-        _age(b, 60)
 
-        assert list(find_stuck_tests(30)) == [b, a]
+        assert list(find_stuck_tests(30)) == sorted([a, b], key=lambda t: t.id)
