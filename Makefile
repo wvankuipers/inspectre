@@ -22,7 +22,11 @@ PYTEST_FAST_PACKS := \
     core/tests/test_models.py \
     core/tests/test_settings.py \
     core/tests/test_flake_detection.py \
-    core/tests/test_tasks.py
+    core/tests/test_tasks.py \
+    core/tests/test_queue_recovery.py \
+    core/tests/test_requeue_stuck_tests_command.py \
+    core/tests/test_celery_db_connections.py \
+    core/tests/test_iam_postgres_backend.py
 # Slow tests: real `convert`/`compare` shell-outs.
 PYTEST_SLOW_PACKS := \
     core/tests/test_legacy_api.py \
