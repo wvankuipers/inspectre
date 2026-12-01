@@ -41,7 +41,7 @@ def find_stuck_tests(older_than_minutes: int) -> QuerySet[Test]:
     ).order_by("updated_at", "id")
 
 
-def requeue_tests(tests: Iterable[Test], *, reset_attempts: bool) -> RequeueResult:
+def requeue_tests(tests: Iterable[Test], *, reset_attempts: bool, require_unchanged: bool = False) -> RequeueResult:
     """Re-enqueue `process_test` for each test whose staged upload is still in S3.
 
     Safe because `process_test` only deletes the staged upload once the
@@ -50,6 +50,11 @@ def requeue_tests(tests: Iterable[Test], *, reset_attempts: bool) -> RequeueResu
     any stale/superseded delivery. `updated_at` is refreshed explicitly
     (`update()` skips `auto_now`) so the row doesn't look stuck again on the
     next sweep. A per-row S3 error is counted and logged, never aborts the batch.
+
+    `require_unchanged` (the sweep) makes the UPDATE optimistic: it only matches if `updated_at` and
+    `processing_claim` still equal the values observed when the instance was loaded, so a row a
+    worker picked up (refreshing `updated_at`) or another writer bumped after selection is skipped
+    instead of superseding a live run. The admin's explicit restart leaves it off.
     """
     result = RequeueResult()
     s3_client = get_s3_client()
@@ -84,11 +89,12 @@ def requeue_tests(tests: Iterable[Test], *, reset_attempts: bool) -> RequeueResu
             updates["process_attempts"] = 0
         # Status guard: the row may have finished (DONE/FAILED) since it was selected;
         # resurrecting it would enqueue a delivery whose staged file is about to vanish.
-        updated = Test.objects.filter(pk=test.id, status__in=[Test.STATUS_PENDING, Test.STATUS_PROCESSING]).update(
-            **updates
-        )
+        guarded = Test.objects.filter(pk=test.id, status__in=[Test.STATUS_PENDING, Test.STATUS_PROCESSING])
+        if require_unchanged:
+            guarded = guarded.filter(updated_at=test.updated_at, processing_claim=test.processing_claim)
+        updated = guarded.update(**updates)
         if not updated:
-            logger.debug("Test %s left pending/processing before requeue; skipping", test.id)
+            logger.debug("Test %s changed since selection or left pending/processing; skipping", test.id)
             continue
         # May observe another writer's later bump; benign: process_test's advisory lock and
         # terminal-status skip absorb duplicate deliveries.

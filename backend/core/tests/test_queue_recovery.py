@@ -151,6 +151,64 @@ class TestRequeueTests:
         test.refresh_from_db()
         assert test.processing_claim == 2
 
+    def _loaded_stale(self, test_factory, **kwargs):
+        test = test_factory(status=Test.STATUS_PENDING, processing_claim=3, **kwargs)
+        _age(test, 120)
+        test.refresh_from_db()  # instance now carries the values observed at selection
+        return test
+
+    @staticmethod
+    def _simulate_worker_pickup(test):
+        Test.objects.filter(pk=test.pk).update(status=Test.STATUS_PROCESSING, updated_at=timezone.now())
+
+    def test_require_unchanged_skips_row_picked_up_after_selection(self, test_factory, s3, delay):
+        test = self._loaded_stale(test_factory)
+        self._simulate_worker_pickup(test)
+
+        result = requeue_tests([test], reset_attempts=False, require_unchanged=True)
+
+        assert result == RequeueResult(restarted=0, missing=0, errors=0)
+        delay.assert_not_called()
+        test.refresh_from_db()
+        assert test.processing_claim == 3
+        assert test.status == Test.STATUS_PROCESSING
+
+    def test_require_unchanged_skips_row_whose_claim_was_bumped_after_selection(self, test_factory, s3, delay):
+        test = self._loaded_stale(test_factory)
+        Test.objects.filter(pk=test.pk).update(processing_claim=4)
+
+        result = requeue_tests([test], reset_attempts=False, require_unchanged=True)
+
+        assert result == RequeueResult(restarted=0, missing=0, errors=0)
+        delay.assert_not_called()
+        test.refresh_from_db()
+        assert test.processing_claim == 4
+
+    def test_default_still_requeues_row_picked_up_after_selection(self, test_factory, s3, delay):
+        """Admin explicit restart: operator-chosen rows are restarted regardless of staleness."""
+        test = self._loaded_stale(test_factory)
+        key = staging_key_for_test(test.id)
+        self._simulate_worker_pickup(test)
+
+        result = requeue_tests([test], reset_attempts=True)
+
+        assert result == RequeueResult(restarted=1, missing=0, errors=0)
+        delay.assert_called_once_with(test.id, key, 4)
+        test.refresh_from_db()
+        assert test.processing_claim == 4
+        assert test.status == Test.STATUS_PENDING
+
+    def test_require_unchanged_requeues_untouched_row(self, test_factory, s3, delay):
+        test = self._loaded_stale(test_factory)
+        key = staging_key_for_test(test.id)
+
+        result = requeue_tests([test], reset_attempts=False, require_unchanged=True)
+
+        assert result == RequeueResult(restarted=1, missing=0, errors=0)
+        delay.assert_called_once_with(test.id, key, 4)
+        test.refresh_from_db()
+        assert test.processing_claim == 4
+
 
 @pytest.mark.django_db
 class TestFindStuckTests:
