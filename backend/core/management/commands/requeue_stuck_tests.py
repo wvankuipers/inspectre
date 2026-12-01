@@ -34,7 +34,7 @@ class Command(BaseCommand):
             )
             return
 
-        result = requeue_tests(tests, reset_attempts=False)
+        result = requeue_tests(tests, reset_attempts=False, require_unchanged=True)
         self.stdout.write(
             f"Requeued stuck tests: restarted={result.restarted} missing={result.missing} errors={result.errors}"
         )

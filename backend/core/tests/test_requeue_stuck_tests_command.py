@@ -133,6 +133,23 @@ class TestRequeueStuckTestsCommand:
         assert "missing=0" in output
         assert "errors=0" in output
 
+    def test_row_picked_up_by_worker_after_selection_is_not_requeued(self, test_factory, s3, delay):
+        """Worker picks the row up between selection and the UPDATE (during the S3 head_object)."""
+        test = _stuck(test_factory, status=Test.STATUS_PENDING, processing_claim=2)
+
+        def worker_pickup(**kwargs):
+            Test.objects.filter(pk=test.pk).update(status=Test.STATUS_PROCESSING, updated_at=timezone.now())
+
+        s3.head_object.side_effect = worker_pickup
+
+        output = _run()
+
+        assert "restarted=0" in output
+        delay.assert_not_called()
+        test.refresh_from_db()
+        assert test.status == Test.STATUS_PROCESSING
+        assert test.processing_claim == 2
+
     @pytest.mark.parametrize(
         "args",
         [["--older-than", "0"], ["--older-than", "-5"], ["--limit", "0"], ["--limit", "-1"]],
