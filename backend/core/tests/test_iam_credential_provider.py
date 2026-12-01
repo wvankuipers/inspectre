@@ -3,8 +3,10 @@ from urllib.parse import parse_qs, urlparse
 
 import boto3
 import pytest
+import redis
 from botocore.credentials import Credentials
 from kombu import Connection
+from redis.connection import SSLConnection
 from redis.credentials import CredentialProvider
 
 from core.cache_backends.iam_credential_provider import IAMElastiCacheCredentialProvider
@@ -100,40 +102,38 @@ BROKER_URL = f"rediss://{ENDPOINT}:6379/0?credential_provider={DOTTED_PATH}"
 
 
 class TestRedisPyIntegration:
-    """Guards the contract with redis-py/kombu, which loads the provider by dotted path.
+    """Guards the contract with kombu and redis-py, which load the provider by dotted path.
 
-    Nothing here connects: pools are built but never asked for a connection.
+    Nothing connects: kombu's client creation is patched and redis-py connections
+    are built but never opened.
     """
+
+    @pytest.fixture
+    def kombu_params(self, iam_settings):
+        """The connection params kombu derives from the broker URL, without connecting."""
+        with patch("kombu.transport.redis.Channel._create_client"), Connection(BROKER_URL) as conn:
+            return conn.default_channel._connparams()
 
     def test_is_a_redis_credential_provider(self):
         assert issubclass(IAMElastiCacheCredentialProvider, CredentialProvider)
 
-    def test_get_credentials_returns_user_and_scheme_less_token(self, iam_settings, frozen_credentials):
-        username, token = IAMElastiCacheCredentialProvider().get_credentials()
-
-        assert username == IAM_USERNAME
-        assert not token.startswith("https://")
-        assert token.startswith(f"{CACHE_NAME}/?")
-
-    def test_kombu_resolves_the_provider_from_the_broker_url(self, iam_settings):
+    def test_kombu_resolves_the_provider_from_the_broker_url(self, kombu_params):
         """redis-py leaves the URL query as a string; kombu is what instantiates it."""
-        with patch("kombu.transport.redis.Channel._create_client") as create_client, Connection(BROKER_URL) as conn:
-            # Channel.__init__ would otherwise open a socket to the (fake) host.
-            create_client.return_value.ping.return_value = True
-            params = conn.default_channel._connparams()
-
-        provider = params["credential_provider"]
-        assert isinstance(provider, IAMElastiCacheCredentialProvider)
-        assert params["host"] == ENDPOINT
+        assert isinstance(kombu_params["credential_provider"], IAMElastiCacheCredentialProvider)
+        assert kombu_params["host"] == ENDPOINT
         # kombu drops static credentials when a provider is configured.
-        assert "password" not in params
-        assert "username" not in params
+        assert "password" not in kombu_params
+        assert "username" not in kombu_params
 
-    def test_provider_resolved_by_kombu_yields_iam_credentials(self, iam_settings, frozen_credentials):
-        with patch("kombu.transport.redis.Channel._create_client") as create_client, Connection(BROKER_URL) as conn:
-            create_client.return_value.ping.return_value = True
-            provider = conn.default_channel._connparams()["credential_provider"]
+    def test_redis_py_holds_the_kombu_resolved_provider_and_yields_iam_credentials(
+        self, kombu_params, frozen_credentials
+    ):
+        provider = kombu_params["credential_provider"]
 
-        username, password = provider.get_credentials()
+        pool = redis.ConnectionPool(connection_class=SSLConnection, host=ENDPOINT, credential_provider=provider)
+        conn = pool.make_connection()  # builds the object only; no socket is opened
+
+        assert conn.credential_provider is provider
+        username, token = conn.credential_provider.get_credentials()
         assert username == IAM_USERNAME
-        assert password.startswith(f"{CACHE_NAME}/?")
+        assert token.startswith(f"{CACHE_NAME}/?")
