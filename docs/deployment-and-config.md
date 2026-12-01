@@ -220,7 +220,7 @@ python manage.py requeue_stuck_tests --older-than 30 --limit 100          # real
 python manage.py requeue_stuck_tests --dry-run                            # report ids only; changes nothing
 ```
 
-- `--older-than` (minutes since `updated_at`, default 30) and `--limit` (default 100, applied oldest-`created_at` first) must be positive.
+- `--older-than` (minutes since `updated_at`, default 30) and `--limit` (default 100, applied least-recently-touched (`updated_at`) first) must be positive.
 - `--older-than` must be larger than the worst-case queue wait plus pipeline duration: `updated_at` is set at enqueue/requeue and again when a worker picks the row up (start of `process_test`), so a broker backlog longer than the threshold would make the sweep re-queue live deliveries.
 - Suggested cadence: every 5 minutes with `--older-than 30`. The scheduler wiring lives in prod infra, not in this repo.
 - Size `--older-than` from the largest expected CI burst (use 60 minutes if bursts are large).
