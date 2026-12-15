@@ -11,7 +11,7 @@ COPY frontend/ .
 RUN npm run build -- --configuration=production
 
 # ---- Stage 2: serve static assets with nginx --------------------------------
-FROM nginx/nginx-unprivileged:1.31.9-alpine
+FROM nginx/nginx-unprivileged:1.31.10-alpine
 
 COPY --from=builder /app/dist/inspectre-frontend/browser /usr/share/nginx/html
 COPY frontend/nginx.spa.conf.template /etc/nginx/templates/default.conf.template
