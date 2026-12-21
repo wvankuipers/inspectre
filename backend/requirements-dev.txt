@@ -71,7 +71,7 @@ jmespath==1.1.0
     #   botocore
 kombu==5.7.0
     # via celery
-packaging==26.4
+packaging==26.3
     # via
     #   build
     #   gunicorn
