@@ -12,6 +12,12 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "Europe/Amsterdam"
+    # TypeScript is bound to Angular's peer range; bump it together with Angular via `ng update`.
+    ignore:
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
     cooldown:
       default-days: 3
     open-pull-requests-limit: 10
