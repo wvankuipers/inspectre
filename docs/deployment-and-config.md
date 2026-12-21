@@ -21,6 +21,9 @@ floating tag like `16` or `8-alpine`. Versions are bumped deliberately: Dependab
 `docker` ecosystem (`.github/dependabot.yml`, dirs `/backend`, `/frontend`, `/deploy`, `/deploy/smoke`)
 opens minor/patch PRs; the `node` image is ignored there and is bumped by hand.
 Version updates run weekly (Mondays 09:00 Europe/Amsterdam); security updates are still raised immediately.
+The frontend `npm` entry ignores TypeScript major/minor updates because Angular's
+compiler-cli peer range dictates the version (bump it with Angular via `ng update`);
+TypeScript patch updates still arrive.
 
 ---
 
