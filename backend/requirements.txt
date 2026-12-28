@@ -12,11 +12,11 @@ asgiref==3.14.0
     #   django-cors-headers
 billiard==4.3.2
     # via celery
-boto3==1.45.3
+boto3==1.45.8
     # via
     #   django-storages
     #   inspectre (pyproject.toml)
-botocore==1.45.3
+botocore==1.45.8
     # via
     #   boto3
     #   s3transfer
@@ -56,15 +56,15 @@ jmespath==1.1.0
     #   botocore
 kombu[redis]==5.7.0
     # via celery
-packaging==26.3
+packaging==26.4
     # via
     #   gunicorn
     #   kombu
 prompt-toolkit==3.0.53
     # via click-repl
-psycopg[binary]==3.3.10
+psycopg[binary]==3.3.11
     # via inspectre (pyproject.toml)
-psycopg-binary==3.3.10
+psycopg-binary==3.3.11
     # via psycopg
 python-dateutil==2.9.0.post0
     # via
@@ -74,7 +74,7 @@ python-json-logger==4.2.0
     # via inspectre (pyproject.toml)
 redis==8.2.1
     # via kombu
-s3transfer==0.19.4
+s3transfer==0.19.5
     # via boto3
 six==1.17.0
     # via python-dateutil
